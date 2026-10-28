@@ -43,6 +43,12 @@ internal static class RegressionTests
             ("/a/link/../b", "/a/link/../b"), ("/a\\b", "/a\\b"),
             ("/ space /", "/ space /"), ("/한글/%20", "/한글/%20"), ("/", "/")
         }) Check(TransferPaths.ResolveRemote(input, "/work", "/home/user") == expected, $"resolve {input}");
+        foreach (var (input, expected) in new[]
+        {
+            ("/usr/local/server/tomcat_8000", "cd '/usr/local/server/tomcat_8000'"), ("~", "cd ~"),
+            ("~/app dir", "cd ~/'app dir'"), ("logs", "cd 'logs'"), ("-dash", "cd './-dash'"),
+            ("/it's/$HOME", "cd '/it'\\''s/$HOME'"), ("~user", "cd '~user'")
+        }) Check(TransferPaths.ChangeDirectoryCommand(input) == expected, $"cd {input}");
         foreach (var name in new[] { "..", ".", "a/b", "a\\b", "C:escape", "CON", "nul.txt", "COM1.log", "LPT¹", "bad.", "bad ", "a\0b" })
             Check(!TransferPaths.IsLocalName(name), $"reject {name}");
         foreach (var name in new[] { "한글.txt", "a b", "100%20.txt", "COM10", "normal.txt" })

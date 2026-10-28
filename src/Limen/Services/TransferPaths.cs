@@ -14,6 +14,16 @@ public static class TransferPaths
         return path.StartsWith('/') ? path : CombineRemote(current, path);
     }
 
+    // The shell's side of ResolveRemote: '~' stays unquoted so the shell
+    // expands it, and everything after it is literal.
+    public static string ChangeDirectoryCommand(string path)
+    {
+        if (path == "~") return "cd ~";
+        if (path.StartsWith("~/", StringComparison.Ordinal)) return "cd ~/" + RemoteShell.Quote(path[2..]);
+        // A leading '-' would read as an option; `cd -` is the previous directory.
+        return "cd " + RemoteShell.Quote(path.StartsWith('-') ? "./" + path : path);
+    }
+
     public static string CombineRemote(string directory, string name) =>
         directory.TrimEnd('/') + "/" + name;
 

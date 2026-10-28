@@ -90,7 +90,7 @@ ENTRIES = [
     ("대상 서버에 직접 연결합니다.", "Editor.NoJumpHint", "Connects straight to the target host."),
     ("목록·탭·터미널 상단에 이 색이 표시됩니다. 운영 서버를 눈에 띄게 해 두면 실수를 줄일 수 있습니다.", "Editor.ColourHint", "Shown in the list, on the tab and above the terminal. Tagging production hosts makes them hard to mistake."),
     ("이 세션에 저장된 비밀번호와 키 암호를 지웁니다.", "Editor.ForgetHint", "Clears the password and passphrase stored for this session."),
-    ("SFTP 탐색기가 처음 여는 원격 디렉터리.", "Editor.RemoteHint", "The directory the SFTP pane opens first."),
+    ("터미널과 SFTP 탐색기가 처음 여는 원격 디렉터리.", "Editor.RemoteHint", "The directory the terminal and SFTP pane open first."),
     ("터미널 접속 직후 자동으로 실행할 명령.", "Editor.CommandHint", "Run automatically once the terminal connects."),
 
     # 비밀번호 입력

@@ -319,6 +319,11 @@ public partial class TerminalView : UserControl, IDisposable
 
             _ = Task.Run(ReadLoop);
             await InstallDirectoryReportingAsync();
+            // Before the login command, so `sudo -i` and the like still win. The
+            // leading space keeps it out of history, as with the reporting hook.
+            if (_profile.RemoteDirectory.Length > 0)
+                await WriteAsync(Encoding.UTF8.GetBytes(
+                    " " + TransferPaths.ChangeDirectoryCommand(_profile.RemoteDirectory) + "\n"));
             if (_profile.LoginCommand.Length > 0)
                 await WriteAsync(Encoding.UTF8.GetBytes(_profile.LoginCommand + "\n"));
         }
