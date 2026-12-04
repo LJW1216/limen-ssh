@@ -24,6 +24,7 @@ internal static class RegressionTests
         _checks += ServerDeleteTests.Run();
         _checks += SafetyTests.Run();
         Navigation();
+        Wait(EditedFiles());
         Console.WriteLine($"PASS: {_checks} regression assertions (no real server or user settings modified)");
         app.Shutdown();
     }
@@ -122,7 +123,7 @@ internal static class RegressionTests
         Check(fake.MissingRequests == 1, "duplicate shell reports suppressed without modal");
         Check((string)Get(view, "_remotePath")! == "/latest/relative", "failed navigation retains path");
         Wait(Invoke<Task<bool>>(view, "RunTransferAsync", "test",
-            new Func<CancellationToken, Action<string, double>, Task>((_, _) => Task.CompletedTask)));
+            new Func<CancellationToken, Action<string, double>, Task>((_, _) => Task.CompletedTask), false));
         Check((string)Get(view, "_localPath")! == "", "remote-only transfer skips empty local refresh");
         var uploadFile = Path.Combine(Path.GetTempPath(), "limen-upload-" + Guid.NewGuid().ToString("N") + ".txt");
         try
@@ -153,7 +154,7 @@ internal static class RegressionTests
             {
                 started.SetResult();
                 await Task.Delay(Timeout.Infinite, token);
-            }));
+            }), false);
         Wait(started.Task);
         Check(((FrameworkElement)Get(view, "StatusStrip")!).Visibility == Visibility.Visible, "embedded transfer progress visible");
         Check(((FrameworkElement)Get(view, "InlineCancelButton")!).Visibility == Visibility.Visible, "embedded transfer cancel visible");
@@ -170,6 +171,75 @@ internal static class RegressionTests
         Wait(transfer);
         Check(!transfer.Result, "closing cancels transfer without a dialog");
         Check(Get(view, "_transfer") is null, "closed transfer releases cancellation source");
+    }
+
+    private static async Task EditedFiles()
+    {
+        var folder = Directory.CreateTempSubdirectory("limen-edit-test-");
+        try
+        {
+            foreach (var embedded in new[] { false, true })
+            {
+                var owner = new Window();
+                var profile = new SshProfile { LocalDirectory = folder.FullName };
+                using var view = new SftpView(profile, new SshConnector(new ProfileStore("unused.json"), owner), embedded);
+                var client = DispatchProxy.Create<ISftpClient, FakeSftp>();
+                var fake = (FakeSftp)(object)client;
+                Set(view, "_client", client);
+                Set(view, "_sftpFingerprint", "first");
+                Set(view, "_remotePath", "/different/folder");
+                const string target = "/original/설정.conf";
+                var path = Path.Combine(folder.FullName, "설정.conf");
+                File.WriteAllText(path, "before");
+                fake.Files[target] = File.ReadAllBytes(path);
+                using var edit = await RemoteFileEdit.CreateAsync(path, target, "first");
+                var editor = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/d /c exit 0")
+                    { UseShellExecute = false, CreateNoWindow = true });
+                edit.Track(editor);
+                Check(SpinWait.SpinUntil(() => edit.TakeReviewRequest(false, false), 3000),
+                    "editor exit requests review even if Limen has no focus");
+                bool Unexpected() => throw new Exception("Unexpected upload confirmation");
+                Check(await view.ReviewFileAsync(edit, Unexpected), "unchanged file closes quietly");
+
+                File.WriteAllText(path + ".new", "edited");
+                File.Move(path + ".new", path, overwrite: true);
+                Check(SpinWait.SpinUntil(() => edit.TakeReviewRequest(true, false), 3000), "atomic editor save detected");
+                Check(await view.ReviewFileAsync(edit, () => false) &&
+                    Encoding.UTF8.GetString(fake.Files[target]) == "before", "decline preserves original");
+                Check(await view.ReviewFileAsync(edit, Unexpected), "same declined save is not prompted again");
+                File.WriteAllText(path, "before");
+                Check(await view.ReviewFileAsync(edit, Unexpected), "undo to server contents is not an edit");
+
+                File.WriteAllText(path, "first save");
+                Check(!await view.ReviewFileAsync(edit, () => { File.WriteAllText(path, "later save"); return true; }),
+                    "a save made during confirmation needs its own confirmation");
+                Check(Encoding.UTF8.GetString(fake.Files[target]) == "before", "unconfirmed revision not uploaded");
+                Set(view, "_sftpFingerprint", "different");
+                try
+                {
+                    await view.ReviewFileAsync(edit, () => true);
+                    throw new Exception("different host key accepted");
+                }
+                catch (IOException) { }
+                Set(view, "_sftpFingerprint", "first");
+                fake.RefuseRename = true;
+                try
+                {
+                    await view.ReviewFileAsync(edit, () => true);
+                    throw new Exception("failed rename reported success");
+                }
+                catch (NotSupportedException) { }
+                Check(File.ReadAllText(path) == "later save" && Encoding.UTF8.GetString(fake.Files[target]) == "before",
+                    "failed edit upload keeps both copies for retry");
+                fake.RefuseRename = false;
+                Check(await view.ReviewFileAsync(edit, () => true) && fake.Files.Count == 1 &&
+                    Encoding.UTF8.GetString(fake.Files[target]) == "later save", "retry overwrites original absolute path");
+                Check(await view.ReviewFileAsync(edit, Unexpected), "successful upload acknowledged");
+                File.WriteAllBytes(path, []);
+                Check(await view.ReviewFileAsync(edit, () => true) && fake.Files[target].Length == 0, "empty edit uploads");
+            }
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     private static void Profiles()
@@ -244,8 +314,13 @@ public class FakeSftp : DispatchProxy
                 return null;
             case "ListDirectory": return new List<ISftpFile>();
             case "Exists": return Files.ContainsKey((string)args![0]!);
-            case "GetAttributes": return (SftpFileAttributes)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SftpFileAttributes));
-            case "ChangePermissions": return null;
+            case "GetAttributes":
+                var attrs = (SftpFileAttributes)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SftpFileAttributes));
+                attrs.SetPermissions(1644);
+                return attrs;
+            case "ChangePermissions":
+                if ((short)args![1]! != 1644) throw new IOException("replacement lost original mode");
+                return null;
             case "UploadFileAsync": return Upload((Stream)args![0]!, (string)args[1]!);
             case "RenameFile":
                 if (RefuseRename) throw new NotSupportedException("posix-rename");

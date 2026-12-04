@@ -35,7 +35,7 @@ internal static class ServerDelete
             client.UploadFile(content, marker, canOverride: false);
             client.CreateDirectory(stage);
             madeStage = true;
-            client.ChangePermissions(stage, Convert.ToInt16("700", 8));
+            client.ChangePermissions(stage, 700);
         }
         catch
         {

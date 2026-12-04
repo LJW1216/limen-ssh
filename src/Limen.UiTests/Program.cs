@@ -168,7 +168,7 @@ internal static class Program
 
     private static Window BuildPrompt()
     {
-        var prompt = new PromptWindow("비밀번호", "Password for app@10.20.30.10:22.",
+        var prompt = new PromptWindow(Strings.Get("Connector.Password"), Strings.Format("Connector.AskPassword", "app@10.20.30.10:22"),
             canRemember: true);
         Place(prompt);
         prompt.Show();
@@ -302,16 +302,11 @@ internal static class Program
     /// debounce, and read back what landed on disk.
     private static void VerifyWindowPlacement()
     {
-        var path = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Limen", "window.json");
-        var backup = File.Exists(path) ? File.ReadAllText(path) : null;
+        var path = Path.Combine(Path.GetTempPath(), $"limen-placement-{Guid.NewGuid():N}.json");
 
         try
         {
-            // The parameterless constructor is the real app path, the only one
-            // that persists placement.
-            var window = new MainWindow();
+            var window = new MainWindow(autoLoad: false, placementPath: path);
             Place(window);
             window.Show();
             window.Width = 1301;
@@ -322,7 +317,7 @@ internal static class Program
             window.Close();
             Pump(TimeSpan.FromMilliseconds(300));
 
-            var saved = WindowPlacementStore.Load()
+            var saved = WindowPlacementStore.Load(path)
                 ?? throw new InvalidOperationException("창 위치 저장 테스트 실패: 파일이 생성되지 않았습니다.");
             if (Math.Abs(saved.Width - 1301) > 1 || Math.Abs(saved.Height - 811) > 1)
                 throw new InvalidOperationException(
@@ -332,8 +327,7 @@ internal static class Program
         }
         finally
         {
-            if (backup is null) File.Delete(path);
-            else File.WriteAllText(path, backup);
+            File.Delete(path);
         }
     }
 

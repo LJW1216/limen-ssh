@@ -218,7 +218,9 @@ public class DeleteSftp : DispatchProxy
                 using (var reader = new StreamReader((Stream)args![0]!, leaveOpen: true)) Files.Add((string)args[1]!, reader.ReadToEnd());
                 return null;
             case "CreateDirectory": if (!Directories.Add(path)) throw new IOException("exists"); return null;
-            case "ChangePermissions": return null;
+            case "ChangePermissions":
+                if ((short)args![1]! != 700) throw new IOException("stage must have mode 700");
+                return null;
             case "RenameFile":
                 var target = (string)args![1]!;
                 if (ReplaceBeforeRename)

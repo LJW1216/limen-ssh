@@ -26,6 +26,7 @@ Terminal, SFTP browser and saved credentials in one window — no install, no ac
 - **Jump hosts** — one-hop bastion tunnelling, with the bastion stored as an ordinary session.
 - **Terminal** — xterm.js over SSH.NET. 256 colours, resize, interactive programs, scrollback search (<kbd>Ctrl</kbd>+<kbd>F</kbd>), font scaling (<kbd>Ctrl</kbd>+wheel).
 - **SFTP** — split local/remote browser, recursive transfers, drag and drop to Explorer, rename and chmod. Fast folder deletion stages the selected directory under a private temporary name, verifies its marker using a host-key-pinned shell, and removes its contents on the server. A recreated directory at the original path is left alone. Safe preflight failures use SFTP; interrupted or uncertain deletion stops and reports the recovery path instead of retrying.
+- **Remote editing** — double-click a remote file in either SFTP view, save in your default editor, and close the editor or switch back to Limen. Confirm the server and path to upload the changes.
 - **Live resource strip** — CPU, memory, GPU and disk for the connected host, coloured by severity.
 - **Session recording** — write terminal output to a plain text file, escape codes stripped.
 - **Safety rails** — a paste that contains a line break, a trailing one included, is confirmed before it reaches the shell; host key changes are flagged.

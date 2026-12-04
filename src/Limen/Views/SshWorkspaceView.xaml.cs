@@ -11,6 +11,7 @@ public partial class SshWorkspaceView : UserControl, IDisposable
     private readonly SshConnector _connector;
     private readonly TerminalView _terminal;
     private SftpView? _sftp;
+    internal SftpView? FilePanel => _sftp;
     private GridLength _openWidth = new(2, GridUnitType.Star);
     private string? _pendingDirectory;
     private ServerMetrics? _lastMetrics;
@@ -233,13 +234,18 @@ public partial class SshWorkspaceView : UserControl, IDisposable
         _terminalConnected = connected;
         if (!connected)
         {
-            _sftp?.Dispose();
-            _sftp = null;
-            SftpHost.Children.Clear();
+            if (_sftp is { HasOpenFiles: true }) _sftp.DisconnectForTerminal();
+            else
+            {
+                _sftp?.Dispose();
+                _sftp = null;
+                SftpHost.Children.Clear();
+            }
             _pendingDirectory = null;
         }
         ConnectedChanged?.Invoke(connected);
         if (connected && _sftp is null && !_openingSftp) _ = OpenSftpPanelAsync();
+        else if (connected && _sftp is not null) _ = _sftp.ConnectAsync();
     }
 
     /// The panel needs a second SSH connection of its own — through the bastion

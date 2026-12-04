@@ -27,18 +27,20 @@ public partial class MainWindow : Window
     private SshProfile? _selected;
     private WindowState _lastUsableWindowState = WindowState.Normal;
     private readonly bool _persistPlacement;
+    private readonly string? _placementPath;
     private DispatcherTimer? _placementSave;
 
     public MainWindow() : this(autoLoad: true, storePath: null)
     {
     }
 
-    public MainWindow(bool autoLoad, string? storePath = null)
+    public MainWindow(bool autoLoad, string? storePath = null, string? placementPath = null)
     {
         _store = new ProfileStore(storePath);
         // Only the real app owns the saved placement; test and screenshot hosts
         // must not read it or write their own geometry over it.
-        _persistPlacement = autoLoad;
+        _placementPath = placementPath;
+        _persistPlacement = autoLoad || placementPath is not null;
         InitializeComponent();
         RestoreWindowPlacement();
         ApplyThemeButton();
@@ -73,7 +75,7 @@ public partial class MainWindow : Window
 
     private void RestoreWindowPlacement()
     {
-        var saved = _persistPlacement ? WindowPlacementStore.Load() : null;
+        var saved = _persistPlacement ? WindowPlacementStore.Load(_placementPath) : null;
         if (saved is not null && IsUsablePlacement(saved))
         {
             WindowStartupLocation = WindowStartupLocation.Manual;
@@ -155,7 +157,7 @@ public partial class MainWindow : Window
 
         WindowPlacementStore.Save(new WindowPlacement(
             bounds.Left, bounds.Top, bounds.Width, bounds.Height,
-            _lastUsableWindowState == WindowState.Maximized));
+            _lastUsableWindowState == WindowState.Maximized), _placementPath);
     }
 
     // 세션 저장소 -----------------------------------------------------------
@@ -178,7 +180,7 @@ public partial class MainWindow : Window
         StoreText.Text = _store.FilePath;
         StoreButton.ToolTip = Strings.Format("Main.StoreTip", _store.FilePath);
         RebuildTree();
-        Status(_store.Profiles.Count == 0
+        if (!_store.IsProtected) Status(_store.Profiles.Count == 0
             ? Strings.Get("Main.StoreEmpty")
             : Strings.Format("Main.Loaded", _store.Profiles.Count));
     }
@@ -479,8 +481,12 @@ public partial class MainWindow : Window
         if (Tabs.SelectedItem is SessionTab tab) CloseTab(tab);
     }
 
-    private void CloseTab(SessionTab tab)
+    private static SftpView? FilePanel(SessionTab tab) =>
+        tab.Content is SshWorkspaceView workspace ? workspace.FilePanel : tab.Content as SftpView;
+
+    private async void CloseTab(SessionTab tab)
     {
+        if (FilePanel(tab) is { HasOpenFiles: true } panel && !await panel.ReviewEditsAsync(closing: true)) return;
         TabHost.Children.Remove(tab.Content);
         (tab.Content as IDisposable)?.Dispose();
         _tabs.Remove(tab);
@@ -504,10 +510,14 @@ public partial class MainWindow : Window
         if (Tabs.SelectedItem is SessionTab { Content: SshWorkspaceView workspace }) workspace.FocusTerminal();
     }
 
-    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    private bool _checkingClose;
+    private bool _confirmedClose;
+
+    private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (_checkingClose) { e.Cancel = true; return; }
         var active = _tabs.Count(tab => tab.Connected);
-        if (active > 0)
+        if (!_confirmedClose && active > 0)
         {
             var confirm = MessageBox.Show(this, Strings.Format("Main.QuitBody", active),
                 Strings.Get("Main.QuitTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
@@ -516,6 +526,23 @@ public partial class MainWindow : Window
                 e.Cancel = true;
                 return;
             }
+        }
+        var editors = _tabs.Select(FilePanel).OfType<SftpView>().Where(panel => panel.HasOpenFiles).ToArray();
+        if (!_confirmedClose && editors.Length > 0)
+        {
+            e.Cancel = true;
+            _checkingClose = true;
+            try
+            {
+                // Let WPF finish this Closing event before requesting the final close.
+                await Dispatcher.Yield();
+                foreach (var panel in editors)
+                    if (!await panel.ReviewEditsAsync(closing: true)) return;
+                _confirmedClose = true;
+            }
+            finally { _checkingClose = false; }
+            Close();
+            return;
         }
         _placementSave?.Stop();
         SaveWindowPlacement();

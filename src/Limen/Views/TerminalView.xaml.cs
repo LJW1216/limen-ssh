@@ -341,7 +341,7 @@ public partial class TerminalView : UserControl, IDisposable
             " if [ -n \"$BASH_VERSION\" ]; then " +
             "__ssb_cwd(){ printf '\\033]777;limen-cwd;%s\\033\\\\' \"$PWD\"; }; " +
             "if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then " +
-            "PROMPT_COMMAND=(__ssb_cwd \"${PROMPT_COMMAND[@]}\"); else " +
+            "eval 'PROMPT_COMMAND=(__ssb_cwd \"${PROMPT_COMMAND[@]}\")'; else " +
             "case \";$PROMPT_COMMAND;\" in *\";__ssb_cwd;\"*) ;; *) PROMPT_COMMAND=\"__ssb_cwd${PROMPT_COMMAND:+;$PROMPT_COMMAND}\";; esac; __ssb_cwd; " +
             "fi; " +
             "elif [ -n \"$ZSH_VERSION\" ]; then autoload -Uz add-zsh-hook; " +

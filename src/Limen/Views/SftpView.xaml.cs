@@ -6,6 +6,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace Limen;
 
@@ -23,6 +24,7 @@ public partial class SftpView : UserControl, IDisposable
     private readonly SemaphoreSlim _navigationLock = new(1, 1);
     private long _navigationVersion;
     private bool _connecting;
+    private long _connectionVersion;
     private bool _mutating;
     private string _remoteHome = "/";
     private string? _lastFollowPath;
@@ -34,6 +36,12 @@ public partial class SftpView : UserControl, IDisposable
     private FileEntry? _remoteDragEntry;
     private bool _remoteDragPreparing;
     private bool _disposed;
+    private readonly List<RemoteFileEdit> _edits = [];
+    private DispatcherTimer? _editTimer;
+    private Window? _editOwner;
+    private readonly SemaphoreSlim _editReviewLock = new(1, 1);
+    private bool _reviewOnReturn;
+    internal bool HasOpenFiles => _edits.Count > 0;
 
     public event Action<string>? StatusChanged;
     public event Action<bool>? ConnectedChanged;
@@ -94,7 +102,7 @@ public partial class SftpView : UserControl, IDisposable
 
     // 접속 -----------------------------------------------------------------
 
-    private async Task ConnectAsync()
+    internal async Task ConnectAsync()
     {
         if (_disposed || _connecting || _client is { IsConnected: true }) return;
         _connecting = true;
@@ -104,13 +112,8 @@ public partial class SftpView : UserControl, IDisposable
 
     private async Task ConnectCoreAsync()
     {
-        _client?.Dispose();
-        _shell?.Dispose();
-        _route?.Dispose();
-        _client = null;
-        _shell = null;
-        _route = null;
-        _lastFollowPath = null;
+        ReleaseConnection();
+        var version = _connectionVersion;
 
         SshCredentials credentials;
         SshCredentials? jumpCredentials;
@@ -170,7 +173,7 @@ public partial class SftpView : UserControl, IDisposable
                 }
             });
 
-            if (_disposed)
+            if (_disposed || version != _connectionVersion)
             {
                 client.Dispose();
                 route.Dispose();
@@ -193,7 +196,8 @@ public partial class SftpView : UserControl, IDisposable
         }
         catch (Exception ex)
         {
-            FailRemote(Strings.Format("Sftp.ConnectFailed", _profile.RoutedTarget) + "\n\n" + ex.Message);
+            if (version == _connectionVersion)
+                FailRemote(Strings.Format("Sftp.ConnectFailed", _profile.RoutedTarget) + "\n\n" + ex.Message);
         }
     }
 
@@ -277,7 +281,7 @@ public partial class SftpView : UserControl, IDisposable
         try
         {
             _mutating = true;
-            var mode = Convert.ToInt16(text, 8);
+            var mode = PermissionMode(text);
             await Task.Run(() => _client.ChangePermissions(entry.FullPath, mode));
             await ShowRemoteAsync(_remotePath);
             StatusChanged?.Invoke(Strings.Format("Sftp.Chmodded", entry.Name, text));
@@ -299,6 +303,10 @@ public partial class SftpView : UserControl, IDisposable
         var special = (attributes.IsUIDBitSet ? 4 : 0) + (attributes.IsGroupIDBitSet ? 2 : 0) + (attributes.IsStickyBitSet ? 1 : 0);
         return (special == 0 ? "" : special.ToString()) + $"{owner}{group}{others}";
     }
+
+    // SSH.NET interprets the decimal digits of the short as octal digits (e.g. 644).
+    private static short PermissionMode(string digits) =>
+        short.Parse(digits, System.Globalization.CultureInfo.InvariantCulture);
 
     private async void RemoteRetry_Click(object sender, RoutedEventArgs e)
     {
@@ -375,7 +383,7 @@ public partial class SftpView : UserControl, IDisposable
         if (DoubleClickedEntry(LocalList, e) is not FileEntry entry) return;
         e.Handled = true;
         if (entry.IsDirectory) ShowLocal(entry.FullPath);
-        else OpenLocalFile(entry.FullPath);
+        else if (LaunchFile(entry.FullPath, out var process)) process?.Dispose();
     }
 
     private void LocalNewFolder_Click(object sender, RoutedEventArgs e)
@@ -750,7 +758,8 @@ public partial class SftpView : UserControl, IDisposable
 
     private void CancelTransfer_Click(object sender, RoutedEventArgs e) => _transfer?.Cancel();
 
-    private async Task<bool> RunTransferAsync(string label, Func<CancellationToken, Action<string, double>, Task> work)
+    private async Task<bool> RunTransferAsync(string label, Func<CancellationToken, Action<string, double>, Task> work,
+        bool reportErrorToCaller = false)
     {
         if (_disposed || _mutating || _client is not { IsConnected: true } || _transfer is not null) return false;
 
@@ -775,6 +784,7 @@ public partial class SftpView : UserControl, IDisposable
         catch (Exception ex)
         {
             TransferText.Text = Strings.Format("Sftp.TransferFailed", label);
+            if (reportErrorToCaller) throw;
             Warn(ex.Message);
             return false;
         }
@@ -830,15 +840,19 @@ public partial class SftpView : UserControl, IDisposable
             return;
         }
 
-        var info = new FileInfo(localPath);
-        var remotePath = CombineRemote(remoteDirectory, info.Name);
-        report(info.Name, 0);
-
         await using var stream = File.OpenRead(localPath);
+        await UploadFileAsync(_client!, stream, CombineRemote(remoteDirectory, Path.GetFileName(localPath)), token, report);
+    }
+
+    private static async Task UploadFileAsync(ISftpClient client, Stream stream, string remotePath,
+        CancellationToken token, Action<string, double> report, bool editing = false)
+    {
+        var name = remotePath[(remotePath.LastIndexOf('/') + 1)..];
+        var length = stream.Length;
+        report(name, 0);
         var progress = new Progress<UploadFileProgressReport>(p =>
-            report(info.Name, info.Length == 0 ? 100 : p.TotalBytesUploaded * 100.0 / (ulong)info.Length));
-        var client = _client!;
-        var temporary = CombineRemote(remoteDirectory, $".limen-{Guid.NewGuid():N}.part");
+            report(name, length == 0 ? 100 : p.TotalBytesUploaded * 100.0 / (ulong)length));
+        var temporary = CombineRemote(ParentRemote(remotePath), $".limen-{Guid.NewGuid():N}.part");
         try
         {
             await client.UploadFileAsync(stream, temporary, false, progress, token);
@@ -848,8 +862,11 @@ public partial class SftpView : UserControl, IDisposable
                 // The POSIX extension replaces atomically. If unsupported, fail
                 // without deleting the original destination.
                 var exists = client.Exists(remotePath);
+                if (editing && !exists) throw new FileNotFoundException(remotePath);
+                if (editing && client.Get(remotePath).IsSymbolicLink)
+                    throw new IOException(Strings.Format("Sftp.LinkTransfer", remotePath));
                 if (exists)
-                    client.ChangePermissions(temporary, Convert.ToInt16(Octal(client.GetAttributes(remotePath)), 8));
+                    client.ChangePermissions(temporary, PermissionMode(Octal(client.GetAttributes(remotePath))));
                 client.RenameFile(temporary, remotePath, exists);
             }, token);
         }
@@ -858,7 +875,7 @@ public partial class SftpView : UserControl, IDisposable
             try { await Task.Run(() => { if (client.IsConnected && client.Exists(temporary)) client.DeleteFile(temporary); }); }
             catch { /* A disconnected server may retain the uniquely named partial file. */ }
         }
-        report(info.Name, 100);
+        report(name, 100);
     }
 
     private async Task DownloadAsync(string remotePath, bool isDirectory, string localDirectory, CancellationToken token, Action<string, double> report)
@@ -897,21 +914,108 @@ public partial class SftpView : UserControl, IDisposable
 
     private async Task OpenRemoteFileAsync(FileEntry entry)
     {
-        var safeName = Path.GetFileName(entry.Name);
-        if (safeName.Length == 0) return;
-
         var directory = Path.Combine(Path.GetTempPath(), "Limen", "Opened", Guid.NewGuid().ToString("N"));
-        var localPath = Path.Combine(directory, safeName);
-        var downloaded = await RunTransferAsync(Strings.Get("Sftp.DownloadForOpen"), async (token, report) =>
+        var fingerprint = _sftpFingerprint;
+        RemoteFileEdit? edit = null;
+        var launched = false;
+        try
         {
-            Directory.CreateDirectory(directory);
-            await DownloadAsync(entry.FullPath, isDirectory: false, directory, token, report);
-        });
-        if (downloaded && File.Exists(localPath)) OpenLocalFile(localPath);
+            var downloaded = await RunTransferAsync(Strings.Get("Sftp.DownloadForOpen"), async (token, report) =>
+            {
+                Directory.CreateDirectory(directory);
+                await DownloadAsync(entry.FullPath, isDirectory: false, directory, token, report);
+            });
+            if (!downloaded || _disposed) return;
+            var localPath = TransferPaths.LocalChild(directory, entry.Name);
+            edit = await RemoteFileEdit.CreateAsync(localPath, entry.FullPath, fingerprint);
+            if (_disposed || !LaunchFile(localPath, out var process)) return;
+            launched = true;
+            _edits.Add(edit);
+            if (_editTimer is null)
+            {
+                _editOwner = Window.GetWindow(this);
+                _editOwner.Activated += EditOwner_Activated;
+                _editTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(600), DispatcherPriority.Background,
+                    async (_, _) => await ReviewEditsAsync(), Dispatcher);
+            }
+            edit.Track(process);
+        }
+        catch (Exception ex) { Warn(ex.Message); }
+        finally
+        {
+            if (!launched)
+            {
+                edit?.Dispose();
+                TryDeleteDirectory(directory);
+            }
+        }
     }
 
-    private void OpenLocalFile(string path)
+    private void EditOwner_Activated(object? sender, EventArgs e)
     {
+        if (_editReviewLock.CurrentCount > 0) _reviewOnReturn = true;
+    }
+
+    internal async Task<bool> ReviewEditsAsync(bool closing = false)
+    {
+        if (!HasOpenFiles || _disposed) return true;
+        if (closing) await _editReviewLock.WaitAsync();
+        else if (_mutating || _transfer is not null || !_editReviewLock.Wait(0)) return false;
+        var active = _editOwner?.IsActive == true;
+        var returning = _reviewOnReturn && active;
+        if (returning) _reviewOnReturn = false;
+        try
+        {
+            foreach (var edit in _edits.ToArray())
+            {
+                if (!edit.TakeReviewRequest(active, closing || (returning && edit.RetryOnReturn))) continue;
+                edit.RetryOnReturn = false;
+                try
+                {
+                    var reviewed = await ReviewFileAsync(edit, () => !_disposed && MessageBox.Show(_editOwner!,
+                            Strings.Format("Sftp.EditConfirm", _profile.RoutedTarget, edit.RemotePath),
+                            Strings.Get("Sftp.EditTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question,
+                            MessageBoxResult.No) == MessageBoxResult.Yes);
+                    if (!reviewed && !ReportUnuploaded(edit, closing)) return false;
+                }
+                catch (FileNotFoundException) when (!File.Exists(edit.LocalPath)) { }
+                catch (DirectoryNotFoundException) when (!Directory.Exists(Path.GetDirectoryName(edit.LocalPath))) { }
+                catch (Exception ex)
+                {
+                    if (!ReportUnuploaded(edit, closing, ex.Message)) return false;
+                }
+                if (_disposed) return false;
+            }
+            return true;
+        }
+        finally { _editReviewLock.Release(); }
+    }
+
+    internal Task<bool> ReviewFileAsync(RemoteFileEdit edit, Func<bool> confirm) =>
+        edit.ReviewAsync(confirm, stream =>
+        {
+            if (_disposed) return Task.FromResult(false);
+            if (_client is not { IsConnected: true } client || _sftpFingerprint != edit.Fingerprint)
+                throw new IOException(Strings.Get("Sftp.EditDisconnected"));
+            return RunTransferAsync(Strings.Get("Sftp.Upload"), (token, report) =>
+                UploadFileAsync(client, stream, edit.RemotePath, token, report, editing: true), reportErrorToCaller: true);
+        });
+
+    private bool ReportUnuploaded(RemoteFileEdit edit, bool closing, string? detail = null)
+    {
+        if (_disposed) return false;
+        edit.RetryOnReturn = true;
+        var message = Strings.Format("Sftp.EditRetained", edit.LocalPath);
+        if (detail is not null) message = detail + "\n\n" + message;
+        if (!closing) { Warn(message); return false; }
+        return MessageBox.Show(_editOwner!, message + "\n\n" + Strings.Get("Sftp.CloseWithCopy"),
+            Strings.Get("Sftp.EditTitle"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
+            MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
+
+    private bool LaunchFile(string path, out Process? process)
+    {
+        process = null;
         try
         {
             if (RequiresLaunchConfirmation(path))
@@ -919,15 +1023,17 @@ public partial class SftpView : UserControl, IDisposable
                 var answer = MessageBox.Show(Window.GetWindow(this),
                     Strings.Get("Sftp.OpenExecutable") + "\n\n" + Path.GetFileName(path),
                     Strings.Get("Sftp.OpenExecutableTitle"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-                if (answer != MessageBoxResult.Yes) return;
+                if (answer != MessageBoxResult.Yes) return false;
             }
 
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             StatusChanged?.Invoke(Strings.Format("Sftp.OpenTitle", Path.GetFileName(path)));
+            return true;
         }
         catch (Exception ex)
         {
             Warn(Strings.Get("Sftp.OpenFailed") + "\n\n" + ex.Message);
+            return false;
         }
     }
 
@@ -1010,10 +1116,18 @@ public partial class SftpView : UserControl, IDisposable
         if (!_disposed) MessageBox.Show(Window.GetWindow(this), message, "SFTP", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
-    public void Dispose()
+    internal void DisconnectForTerminal()
     {
-        if (_disposed) return;
-        _disposed = true;
+        ReleaseConnection();
+        _requestedRemotePath = null;
+        FailRemote(Strings.Get("Sftp.EditDisconnected"));
+    }
+
+    private void ReleaseConnection()
+    {
+        _connectionVersion++;
+        _navigationVersion++;
+        _lastFollowPath = null;
         _transfer?.Cancel();
         _client?.Dispose();
         _client = null;
@@ -1021,5 +1135,16 @@ public partial class SftpView : UserControl, IDisposable
         _shell = null;
         _route?.Dispose();
         _route = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _editTimer?.Stop();
+        if (_editOwner is not null) _editOwner.Activated -= EditOwner_Activated;
+        foreach (var edit in _edits) edit.Dispose();
+        _edits.Clear();
+        ReleaseConnection();
     }
 }

@@ -11,12 +11,13 @@ public static class WindowPlacementStore
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "Limen", "window.json");
 
-    public static WindowPlacement? Load()
+    public static WindowPlacement? Load(string? path = null)
     {
+        path ??= FilePath;
         try
         {
-            return File.Exists(FilePath)
-                ? JsonSerializer.Deserialize<WindowPlacement>(File.ReadAllText(FilePath))
+            return File.Exists(path)
+                ? JsonSerializer.Deserialize<WindowPlacement>(File.ReadAllText(path))
                 : null;
         }
         catch
@@ -25,12 +26,13 @@ public static class WindowPlacementStore
         }
     }
 
-    public static void Save(WindowPlacement placement)
+    public static void Save(WindowPlacement placement, string? path = null)
     {
+        path ??= FilePath;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(placement));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, JsonSerializer.Serialize(placement));
         }
         catch
         {
